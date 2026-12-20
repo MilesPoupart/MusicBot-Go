@@ -290,6 +290,7 @@ type queuedStatus struct {
 }
 
 type uploadResult struct {
+	nasText string
 	message *telego.Message
 	err     error
 }
@@ -2367,6 +2368,14 @@ func (h *MusicHandler) sendMusic(ctx context.Context, b *telego.Bot, statusMsg *
 		onDone: func(result uploadResult) {
 			cleanupCtx, cleanupCancel := context.WithTimeout(detachContext(baseCtx), 30*time.Second)
 			defer cleanupCancel()
+			if result.nasText != "" && taskMessage != nil {
+				if statusMessage != nil {
+					editMessageTextOrSend(cleanupCtx, statusBot, h.RateLimiter, statusMessage, taskMessage.Chat.ID, result.nasText)
+				} else {
+					_, _ = statusBot.SendMessage(cleanupCtx, &telego.SendMessageParams{ChatID: telego.ChatID{ID: taskMessage.Chat.ID}, Text: result.nasText})
+				}
+				return
+			}
 			if result.message != nil && result.message.Audio != nil {
 				songCopy.FileID = result.message.Audio.FileID
 				if result.message.Audio.Thumbnail != nil {
@@ -2698,6 +2707,15 @@ func (h *MusicHandler) processUploadTask(task uploadTask) {
 		limiterHeld = true
 	}
 
+	if nasEnabled() && task.message != nil && task.message.Chat.ID > 0 && task.musicPath != "" {
+		if info, err := os.Stat(task.musicPath); err == nil && info.Size() > 50*1024*1024 {
+			if task.statusMsg != nil {
+				editMessageTextOrSend(task.ctx, task.statusBot, h.RateLimiter, task.statusMsg, task.message.Chat.ID, task.songInfo.SongName+"\n文件超过 Telegram 发送限制，正在保存到 NAS…")
+			}
+			result.nasText = nasReceipt(task.ctx, task.musicPath, info.Size())
+			return
+		}
+	}
 	if task.statusMsg != nil && task.statusBot != nil {
 		// On a cache hit the status message already shows the localized "cache hit"
 		// text; don't overwrite it with "uploading".

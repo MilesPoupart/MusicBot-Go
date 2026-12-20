@@ -1,0 +1,5 @@
+bot-nas
+data/
+nas-share.txt
+__pycache__/
+*.part

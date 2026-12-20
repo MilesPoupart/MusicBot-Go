@@ -1,0 +1,36 @@
+name: vlog-musicbot
+services:
+  bot:
+    image: ghcr.io/liuran001/musicbot-go@sha256:eca1d048d56b9b8d99afdff5f4410ea2decb384db5f4250a1e5f4e1eafdf8d2f
+    container_name: vlog-musicbot
+    network_mode: bridge
+    user: "19071:19071"
+    working_dir: /app/workdir
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        test -s config.ini || exit 2
+        exec /app/MusicBot-Go -c /app/workdir/config.ini
+    volumes:
+      - ./data:/app/workdir
+      - ./bot-nas:/app/MusicBot-Go:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/workdir/cache:size=384m,uid=19071,gid=19071,mode=0700
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 96
+    environment:
+      VLOG_NAS: "1"
+      TZ: Asia/Shanghai
+      HOME: /app/workdir
+    logging:
+      driver: json-file
+      options:
+        max-size: 2m
+        max-file: "2"
