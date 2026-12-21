@@ -16,8 +16,11 @@ def markdown(base, query=''):
     def clean(x):
         return ' '.join(str(x).split())
 
-    def cell(x):
-        return re.sub(r'([\\|`*_\[\]<>~])',r'\\\1',clean(x))
+    def cell(x, limit=76):
+        value=clean(x)
+        if len(value)>limit:
+            value=value[:limit-1]+'…'
+        return re.sub(r'([\\_*\[\]()~`>#+\-=|{}.!])',r'\\\1',value)
 
     files = {p.name:p.stat().st_size for p in base.iterdir()
              if p.suffix.lower() in ('.flac','.mp3','.wav','.m4a','.ogg','.aac','.ape','.opus','.alac')
@@ -44,25 +47,20 @@ def markdown(base, query=''):
     counts=Counter(clean(d.get('artist','')) for d in rows)
     rows.sort(key=lambda d:(-counts[clean(d.get('artist',''))],clean(d.get('artist','')).casefold(),clean(d.get('title','')).casefold()))
     summary=f"{len(rows)} 首 · {sum(d['size'] for d in rows)/1048576:.2f} MiB"
-    lines=['# NAS 音乐素材清单','',summary,'',r'目录 `R:\Vlog\音乐素材`','']
-    if query:
-        lines.extend(['筛选词 '+cell(query),''])
-    lines.extend(['| 序号 | 歌曲 | 歌手 | 专辑 | 时长 | 格式及音质 | 大小 MiB | QQ 音乐 MID | 文件名 |',
-                  '| ---: | --- | --- | --- | ---: | --- | ---: | --- | --- |'])
-    preview=[]
+    items=[]
     for i,d in enumerate(rows,1):
         mid=d.get('mid','')
         title=cell(d.get('title',''))
-        artist=clean(d.get('artist',''))
+        artist=cell(d.get('artist',''))
         seconds=int(d.get('duration') or 0)
         duration=f'{seconds//60}:{seconds%60:02d}' if seconds else '—'
         if mid:
             title=f'[{title}](https://y.qq.com/n/ryqq/songDetail/{mid})'
-        spec=cell(d.get('format','')).upper()+' '+cell(d.get('quality',''))
-        lines.append(f"| {i} | {title} | {cell(artist)} | {cell(d.get('album',''))} | {duration} | {spec} | {d['size']/1048576:.2f} | {mid} | {cell(d['file'])} |")
-        if i<=15:
-            preview.append(f"{i} · {clean(d.get('title',''))} — {artist}")
-    return dict(summary=summary, count=len(rows), preview=preview, markdown='\n'.join(lines)+'\n')
+        quality={'standard':'标准','high':'高品质','lossless':'无损','hires':'HiRes'}.get(d.get('quality',''),'')
+        spec=(cell(d.get('format',''),12).upper()+' '+quality).strip()
+        detail=' · '.join(x for x in [cell(d.get('album','')),duration,spec,cell(f"{d['size']/1048576:.2f} MiB")] if x)
+        items.append(f'*{i:02d}*  {title} — {artist}\n{detail}')
+    return dict(summary=summary,count=len(items),items=items)
 
 
 def catalog(base):

@@ -6,20 +6,21 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mymmrac/telego"
-	"github.com/mymmrac/telego/telegoutil"
 )
 
 func NASListEnabled() bool { return nasEnabled() }
 
 type nasListHandler struct{ whitelist *Whitelist }
 type nasReport struct {
-	Summary, Markdown string
-	Count             int
-	Preview           []string
+	Summary string
+	Count   int
+	Items   []string
 }
 
 func loadNASReport(ctx context.Context, query string) (report nasReport, ok bool) {
@@ -46,22 +47,68 @@ func loadNASReport(ctx context.Context, query string) (report nasReport, ok bool
 			return
 		}
 	}
-	ok = json.Unmarshal(raw, &report) == nil && report.Markdown != ""
+	ok = json.Unmarshal(raw, &report) == nil && report.Summary != "" && report.Count == len(report.Items)
 	return
 }
 
+func nasPages(items []string) []string {
+	var pages []string
+	var page string
+	width, count := 0, 0
+	for _, item := range items {
+		n := len(utf16.Encode([]rune(item))) + 2
+		if count > 0 && (count >= 12 || width+n > 3500) {
+			pages = append(pages, page)
+			page, width, count = "", 0, 0
+		}
+		page += "\n\n" + item
+		width += n
+		count++
+	}
+	if count > 0 {
+		pages = append(pages, page)
+	}
+	return pages
+}
+
 func (h nasListHandler) Handle(ctx context.Context, b *telego.Bot, u *telego.Update) {
-	if u == nil || u.Message == nil || u.Message.From == nil || u.Message.Chat.Type != "private" || !h.whitelist.Enabled() || !h.whitelist.IsAllowed(u.Message.Chat.ID, u.Message.From.ID) {
+	if u == nil || !h.whitelist.Enabled() {
 		return
 	}
-	id := telego.ChatID{ID: u.Message.Chat.ID}
+	var id telego.ChatID
+	var query string
+	page, editID := 0, 0
+	if cb := u.CallbackQuery; cb != nil {
+		if cb.Message == nil {
+			return
+		}
+		msg := cb.Message.Message()
+		if msg == nil || msg.Chat.Type != "private" || msg.Chat.ID != cb.From.ID || !h.whitelist.IsAllowed(msg.Chat.ID, cb.From.ID) {
+			return
+		}
+		_ = b.AnswerCallbackQuery(ctx, &telego.AnswerCallbackQueryParams{CallbackQueryID: cb.ID})
+		n, err := strconv.Atoi(strings.TrimPrefix(cb.Data, "naspage "))
+		if err != nil || n < 0 {
+			return
+		}
+		page, editID, id.ID = n, msg.MessageID, msg.Chat.ID
+		lines := strings.SplitN(msg.Text, "\n", 3)
+		if len(lines) > 1 && strings.HasPrefix(lines[1], "筛选 · ") {
+			query = strings.TrimPrefix(lines[1], "筛选 · ")
+		}
+	} else {
+		if u.Message == nil || u.Message.From == nil || u.Message.Chat.Type != "private" || !h.whitelist.IsAllowed(u.Message.Chat.ID, u.Message.From.ID) {
+			return
+		}
+		id.ID = u.Message.Chat.ID
+		args := strings.Fields(u.Message.Text)
+		if len(args) == 0 {
+			return
+		}
+		query = strings.Join(args[1:], " ")
+	}
 	reply := func(text string) { _, _ = b.SendMessage(ctx, &telego.SendMessageParams{ChatID: id, Text: text}) }
-	args := strings.Fields(u.Message.Text)
-	if len(args) == 0 {
-		return
-	}
-	query := strings.Join(args[1:], " ")
-	if len(query) > 1024 {
+	if len([]rune(query)) > 120 {
 		reply("筛选词太长，请缩短后重试。")
 		return
 	}
@@ -78,21 +125,38 @@ func (h nasListHandler) Handle(ctx context.Context, b *telego.Bot, u *telego.Upd
 		}
 		return
 	}
-	caption := "*NAS 音乐清单* · " + mdV2Replacer.Replace(r.Summary) + "\n"
-	shown := 0
-	for _, s := range r.Preview {
-		line := "\n" + mdV2Replacer.Replace(s)
-		if len([]rune(caption+line)) > 450 {
-			break
+	pages := nasPages(r.Items)
+	page = min(page, len(pages)-1)
+	text := "*NAS 音乐清单* · " + mdV2Replacer.Replace(r.Summary)
+	var keys *telego.InlineKeyboardMarkup
+	if len(pages) > 1 {
+		text += fmt.Sprintf(" · %d/%d 页", page+1, len(pages))
+		var row []telego.InlineKeyboardButton
+		if page > 0 {
+			row = append(row, telego.InlineKeyboardButton{Text: "‹ 上一页", CallbackData: fmt.Sprintf("naspage %d", page-1)})
 		}
-		caption += line
-		shown++
+		if page+1 < len(pages) {
+			row = append(row, telego.InlineKeyboardButton{Text: "下一页 ›", CallbackData: fmt.Sprintf("naspage %d", page+1)})
+		}
+		keys = &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{row}}
 	}
-	if shown < r.Count {
-		caption += fmt.Sprintf("\n另有 %d 首，详见附件", r.Count-shown)
+	if query != "" {
+		text += "\n筛选 · " + mdV2Replacer.Replace(strings.ReplaceAll(query, "\\", "\\\\"))
 	}
-	doc := &telego.SendDocumentParams{ChatID: id, Document: telego.InputFile{File: telegoutil.NameReader(strings.NewReader(r.Markdown), "NAS音乐清单.md")}, Caption: caption, ParseMode: telego.ModeMarkdownV2}
-	if _, err := b.SendDocument(ctx, doc); err != nil {
-		reply("清单已生成，但附件发送失败，请稍后重试。")
+	text += pages[page]
+	preview := &telego.LinkPreviewOptions{IsDisabled: true}
+	if editID != 0 {
+		_, err := b.EditMessageText(ctx, &telego.EditMessageTextParams{ChatID: id, MessageID: editID, Text: text, ParseMode: telego.ModeMarkdownV2, ReplyMarkup: keys, LinkPreviewOptions: preview})
+		if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+			reply("翻页失败，请重新发送 /list。")
+		}
+		return
+	}
+	params := &telego.SendMessageParams{ChatID: id, Text: text, ParseMode: telego.ModeMarkdownV2, LinkPreviewOptions: preview}
+	if keys != nil {
+		params.ReplyMarkup = keys
+	}
+	if _, err := b.SendMessage(ctx, params); err != nil {
+		reply("清单消息发送失败，请稍后重试。")
 	}
 }
