@@ -6,9 +6,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 import archive
+import nas_index
 
 
 class ArchiveTest(unittest.TestCase):
+    def test_shared_library(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as src:
+            src.write(b'fLaCexample')
+            src.flush()
+            meta = dict(mid='A123456789abcd', quality='lossless', format='flac',
+                        artist='Artist', title='Test', album='Album', source='Telegram')
+            base = Path(tmp)
+            with patch.object(archive,'directory',lambda: os.open(tmp,os.O_DIRECTORY)):
+                name = archive.archive(src,'Test.flac',meta)
+                self.assertEqual(name,nas_index.save(base,src,dict(meta,source='PC'))['file'])
+                self.assertIsNone(nas_index.lookup(base,meta['mid'],'high'))
+                self.assertIsNone(nas_index.lookup(base,'B123456789abcd','lossless'))
+                self.assertEqual(len(list(base.glob('*.flac'))),1)
+                self.assertTrue((base/'音乐素材清单.csv').exists())
+                report = nas_index.markdown(base,'artist')
+                self.assertEqual(report['count'],1)
+                self.assertIn(meta['mid'],report['markdown'])
+                self.assertEqual(nas_index.markdown(base,'absent')['count'],0)
+                (base/name).write_bytes(b'fLaCchanged')
+                with self.assertRaises(ValueError):
+                    nas_index.lookup(base,meta['mid'],'lossless')
+                (base/name).unlink()
+                self.assertEqual(nas_index.markdown(base)['count'],0)
+
     def test_verified_name_and_conflict(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as src:
             src.write(b'example')

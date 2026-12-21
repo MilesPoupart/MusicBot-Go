@@ -100,6 +100,9 @@ func (r *Router) Register(bh *th.BotHandler, botName string) {
 	}
 	bh.Handle(r.wrapMessage(r.About), matchCommandFunc(botName, "about"))
 	bh.Handle(r.wrapMessage(r.Status), matchCommandFunc(botName, "status"))
+	if nasEnabled() && r.Whitelist != nil && r.Whitelist.Enabled() {
+		bh.Handle(r.wrapMessage(nasListHandler{r.Whitelist}), matchCommandFunc(botName, "list"))
+	}
 	bh.Handle(r.wrapMessage(r.Queue), matchCommandFunc(botName, "queue"))
 	bh.Handle(r.wrapMessage(r.Cancel), matchCommandFunc(botName, "cancel"))
 	bh.Handle(r.wrapMessage(r.Settings), matchCommandFunc(botName, "settings"))

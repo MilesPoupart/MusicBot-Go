@@ -14,6 +14,8 @@ import sys
 import threading
 import time
 import uuid
+import json
+import nas_index
 
 mount = '/mnt/vlog-home1'
 share = Path('/opt/musicbot-go/nas-share.txt').read_text().strip()
@@ -35,7 +37,7 @@ def directory():
                 break
         else:
             raise OSError('Home1 unavailable')
-        for sub in ('Vlog','音乐素材','Telegram'):
+        for sub in ('Vlog','音乐素材'):
             try:
                 os.mkdir(sub, dir_fd=fd)
             except FileExistsError:
@@ -49,7 +51,14 @@ def directory():
         raise
 
 
-def archive(src, name):
+def archive(src, name, meta=None):
+    if meta:
+        fd = directory()
+        try:
+            base = Path('/proc/self/fd')/str(fd)
+            return nas_index.save(base,src,meta)['file']
+        finally:
+            os.close(fd)
     src.seek(0)
     digest = hashlib.file_digest(src,'sha256').hexdigest()
     label = re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',Path(name).stem).strip('. ')
@@ -85,15 +94,49 @@ def archive(src, name):
         os.close(fd)
 
 
+def lookup(conn, meta):
+    with conn:
+        try:
+            fd = directory()
+            try:
+                base = Path('/proc/self/fd')/str(fd)
+                if meta.get('op')=='list':
+                    report=nas_index.markdown(base,meta.get('query',''))
+                    data=json.dumps(report,ensure_ascii=False).encode()
+                    for offset in range(0,len(data),16384):
+                        conn.sendall(data[offset:offset+16384])
+                    return
+                d = nas_index.lookup(base,meta['mid'],meta['quality'])
+                if d:
+                    with (base/d['file']).open('rb') as src:
+                        data = json.dumps(d,ensure_ascii=False).encode()
+                        socket.send_fds(conn,[data],[src.fileno()] if d['size']<=50*1024**2 else [])
+                    return
+            finally:
+                os.close(fd)
+        except (OSError,ValueError,KeyError,TypeError):
+            pass
+        try:
+            conn.send(b'{}')
+        except OSError:
+            pass
+
+
 def writer():
     while True:
-        src,name,reply = jobs.get()
+        src,name,reply,meta = jobs.get()
+        if src is None:
+            try:
+                lookup(reply,meta)
+            finally:
+                jobs.task_done()
+            continue
         try:
             with src:
                 for delay in (0,5,15,40,60,120):
                     time.sleep(delay)
                     try:
-                        filename = archive(src,name)
+                        filename = archive(src,name,meta)
                         print('saved and verified',os.fstat(src.fileno()).st_size,flush=True)
                         if reply is not None:
                             try:
@@ -103,6 +146,9 @@ def writer():
                         break
                     except OSError as e:
                         print('NAS retry',e.errno,flush=True)
+                    except (ValueError,KeyError,TypeError):
+                        print('NAS metadata or file conflict',flush=True)
+                        break
                 else:
                     print('NAS unavailable, copy missed',flush=True)
         finally:
@@ -127,19 +173,28 @@ def monitor(folder):
         try:
             if struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1] != 19071:
                 return
-            raw,fds,flags,_ = socket.recv_fds(conn,512,1)
+            raw,fds,flags,_ = socket.recv_fds(conn,8192,1)
             if not fds:
+                req = json.loads(raw)
+                if isinstance(req,dict) and req.get('op') in ('lookup','list'):
+                    jobs.put_nowait((None,None,conn,req))
+                    conn=None
                 return
             src = os.fdopen(fds[0],'rb')
             st = os.fstat(src.fileno())
-            name = raw.decode()
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid != 19071 or st.st_size<=50*1024**2
+            meta = json.loads(raw) if raw.startswith(b'{') else None
+            name = meta['name'] if meta else raw.decode()
+            if meta:
+                nas_index.index_path(Path('/tmp'),meta['mid'],meta['quality'])
+                meta['source']='Telegram'
+                meta['format']=Path(name).suffix[1:].lower()
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != 19071 or st.st_size<=0
                     or name!=Path(name).name or Path(name).suffix.lower() not in extensions):
                 return
-            jobs.put_nowait((src,name,conn))
+            jobs.put_nowait((src,name,conn,meta))
             received[(st.st_dev,st.st_ino)] = time.monotonic()
             src = conn = None
-        except (OSError,ValueError,queue.Full):
+        except (OSError,ValueError,KeyError,TypeError,queue.Full):
             print('receipt request failed',flush=True)
         finally:
             if src is not None:
@@ -171,7 +226,7 @@ def monitor(folder):
         st = os.fstat(src.fileno())
         if st.st_size > 0 and received.pop((st.st_dev,st.st_ino),None) is None:
             try:
-                jobs.put_nowait((src,name,None))
+                jobs.put_nowait((src,name,None,None))
                 return
             except queue.Full:
                 print('NAS queue full, copy missed',flush=True)

@@ -882,6 +882,23 @@ func (h *MusicHandler) processMusic(ctx context.Context, b *telego.Bot, message 
 	baselineQuality := h.resolveRequestedQuality(ctx, message, userID, platformName, qualityOverride)
 	quality := baselineQuality
 	qualityStr := quality.String()
+	if nasEnabled() && platformName == "qqmusic" && message.Chat.ID > 0 {
+		path, receipt := nasLookup(ctx, trackID, qualityStr, &songInfo)
+		if receipt != "" {
+			status.Upsert(receipt)
+			return nil
+		}
+		if path != "" {
+			status.Upsert("✅ 已从 NAS 读取，正在发送\n" + songInfo.SongName)
+			release := func() { _ = os.Remove(path) }
+			err := h.sendMusic(ctx, b, status.Message(), message, &songInfo, path, "", nil, release, platformName, trackID)
+			if err != nil {
+				release()
+				sendFailed(err)
+			}
+			return err
+		}
+	}
 	scopeType, scopeID := musicRequestSettingScope(message, userID)
 	preferAtmos := preferAppleMusicAtmosEnabled(ctx, h.Repo, h.PlatformManager, scopeType, scopeID, platformName, explicitQuality) && quality != platform.QualityAtmos
 
@@ -2712,8 +2729,10 @@ func (h *MusicHandler) processUploadTask(task uploadTask) {
 			if task.statusMsg != nil {
 				editMessageTextOrSend(task.ctx, task.statusBot, h.RateLimiter, task.statusMsg, task.message.Chat.ID, task.songInfo.SongName+"\n文件超过 Telegram 发送限制，正在保存到 NAS…")
 			}
-			result.nasText = nasReceipt(task.ctx, task.musicPath, info.Size())
+			result.nasText = nasReceipt(task.ctx, task.musicPath, info.Size(), task.songInfo)
 			return
+		} else if err == nil && task.songInfo.Platform == "qqmusic" && !strings.HasPrefix(filepath.Base(task.musicPath), ".nas-") {
+			nasReceipt(task.ctx, task.musicPath, info.Size(), task.songInfo)
 		}
 	}
 	if task.statusMsg != nil && task.statusBot != nil {

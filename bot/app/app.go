@@ -803,6 +803,9 @@ func (a *App) registerLocalizedCommands(ctx context.Context, enableRecognize boo
 				Description: loc.T(spec.descKey),
 			})
 		}
+		if handler.NASListEnabled() {
+			out = append(out, telego.BotCommand{Command: "list", Description: "NAS 音乐清单 · Markdown，可按歌名或歌手筛选"})
+		}
 		return out
 	}
 

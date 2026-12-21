@@ -43,6 +43,9 @@ func buildHelpText(ctx context.Context, manager platform.Manager, isAdmin bool, 
 	if recognizeEnabled {
 		text += "`/recognize` \\- " + esc("help_cmd_recognize") + "\n"
 	}
+	if nasEnabled() && isPrivateChat {
+		text += "`/list` · NAS 歌曲清单，可附加歌名或歌手筛选\n"
+	}
 	text += "`/settings` \\- " + esc("help_cmd_settings") + "\n" +
 		"`/status` \\- " + esc("help_cmd_status") + "\n" +
 		"`/queue` \\- " + esc("help_cmd_queue") + "\n" +
