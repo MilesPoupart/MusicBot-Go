@@ -889,7 +889,7 @@ func (h *MusicHandler) processMusic(ctx context.Context, b *telego.Bot, message 
 			return nil
 		}
 		if path != "" {
-			status.Upsert("✅ 已从 NAS 读取，正在发送\n" + songInfo.SongName)
+			status.Upsert(nasCacheNote + "\n正在发送 " + songInfo.SongName)
 			release := func() { _ = os.Remove(path) }
 			err := h.sendMusic(ctx, b, status.Message(), message, &songInfo, path, "", nil, release, platformName, trackID)
 			if err != nil {
@@ -2962,6 +2962,9 @@ func (h *MusicHandler) sendMusicDirect(ctx context.Context, b *telego.Bot, messa
 	}
 
 	caption := buildMusicCaption(ctx, h.PlatformManager, songInfo, h.BotName)
+	if strings.HasPrefix(filepath.Base(musicPath), ".nas-") {
+		caption = nasCacheNote + "\n" + caption
+	}
 	params := &telego.SendAudioParams{
 		ChatID:          telego.ChatID{ID: message.Chat.ID},
 		MessageThreadID: threadID,

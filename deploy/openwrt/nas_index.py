@@ -60,7 +60,8 @@ def markdown(base, query=''):
         spec=(cell(d.get('format',''),12).upper()+' '+quality).strip()
         detail=' · '.join(x for x in [cell(d.get('album','')),duration,spec,cell(f"{d['size']/1048576:.2f} MiB")] if x)
         items.append(f'*{i:02d}*  {title} — {artist}\n{detail}')
-    return dict(summary=summary,count=len(items),items=items)
+    keys=[d['mid']+' '+d['quality'] if d.get('mid') else '' for d in rows]
+    return dict(summary=summary,count=len(items),items=items,keys=keys)
 
 
 def catalog(base):

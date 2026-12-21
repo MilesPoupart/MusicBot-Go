@@ -101,8 +101,11 @@ func (r *Router) Register(bh *th.BotHandler, botName string) {
 	bh.Handle(r.wrapMessage(r.About), matchCommandFunc(botName, "about"))
 	bh.Handle(r.wrapMessage(r.Status), matchCommandFunc(botName, "status"))
 	if nasEnabled() && r.Whitelist != nil && r.Whitelist.Enabled() {
-		bh.Handle(r.wrapMessage(nasListHandler{r.Whitelist}), matchCommandFunc(botName, "list"))
-		bh.Handle(r.wrapCallback(nasListHandler{r.Whitelist}), callbackPrefix("naspage "))
+		music, _ := r.Music.(*MusicHandler)
+		list := nasListHandler{r.Whitelist, music}
+		bh.Handle(r.wrapMessage(list), matchCommandFunc(botName, "list"))
+		bh.Handle(r.wrapCallback(list), callbackPrefix("naspage "))
+		bh.Handle(r.wrapCallback(list), callbackPrefix("nasget "))
 	}
 	bh.Handle(r.wrapMessage(r.Queue), matchCommandFunc(botName, "queue"))
 	bh.Handle(r.wrapMessage(r.Cancel), matchCommandFunc(botName, "cancel"))

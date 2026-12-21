@@ -91,7 +91,7 @@ func nasLookup(ctx context.Context, mid, quality string, s *botpkg.SongInfo) (st
 		return "", ""
 	}
 	if m.Size > 50*1024*1024 {
-		return "", nasMessage("NAS 已有此版本，无需重新下载", m.Size, m.File)
+		return "", nasMessage(nasCacheNote, m.Size, m.File)
 	}
 	if src == nil {
 		return "", ""

@@ -6,21 +6,29 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
+	botpkg "github.com/liuran001/MusicBot-Go/bot"
 	"github.com/mymmrac/telego"
 )
 
 func NASListEnabled() bool { return nasEnabled() }
 
-type nasListHandler struct{ whitelist *Whitelist }
+const nasCacheNote = "本文件直接通过NAS缓存获取"
+
+type nasListHandler struct {
+	whitelist *Whitelist
+	music     *MusicHandler
+}
 type nasReport struct {
 	Summary string
 	Count   int
 	Items   []string
+	Keys    []string
 }
 
 func loadNASReport(ctx context.Context, query string) (report nasReport, ok bool) {
@@ -57,7 +65,7 @@ func nasPages(items []string) []string {
 	width, count := 0, 0
 	for _, item := range items {
 		n := len(utf16.Encode([]rune(item))) + 2
-		if count > 0 && (count >= 12 || width+n > 3500) {
+		if count > 0 && (count >= 5 || width+n > 3500) {
 			pages = append(pages, page)
 			page, width, count = "", 0, 0
 		}
@@ -87,6 +95,33 @@ func (h nasListHandler) Handle(ctx context.Context, b *telego.Bot, u *telego.Upd
 			return
 		}
 		_ = b.AnswerCallbackQuery(ctx, &telego.AnswerCallbackQueryParams{CallbackQueryID: cb.ID})
+		if strings.HasPrefix(cb.Data, "nasget ") {
+			args := strings.Fields(cb.Data)
+			if len(args) != 3 || h.music == nil {
+				return
+			}
+			req := *msg
+			req.From = &cb.From
+			req.Text = ""
+			status := newStatusSession(ctx, b, h.music.RateLimiter, msg.Chat.ID, 0, nil)
+			var song botpkg.SongInfo
+			path, receipt := nasLookup(ctx, args[1], args[2], &song)
+			if receipt != "" {
+				status.Upsert(receipt)
+				return
+			}
+			if path == "" {
+				status.Upsert("NAS 文件不可用或校验失败，请刷新 /list 后重试。")
+				return
+			}
+			status.Upsert(nasCacheNote + "\n正在发送 " + song.SongName)
+			release := func() { _ = os.Remove(path) }
+			if err := h.music.sendMusic(ctx, b, status.Message(), &req, &song, path, "", nil, release, song.Platform, song.TrackID); err != nil {
+				release()
+				status.Upsert("音频发送失败，请稍后重试。")
+			}
+			return
+		}
 		n, err := strconv.Atoi(strings.TrimPrefix(cb.Data, "naspage "))
 		if err != nil || n < 0 {
 			return
@@ -144,6 +179,23 @@ func (h nasListHandler) Handle(ctx context.Context, b *telego.Bot, u *telego.Upd
 		text += "\n筛选 · " + mdV2Replacer.Replace(strings.ReplaceAll(query, "\\", "\\\\"))
 	}
 	text += pages[page]
+	start := 0
+	for _, prior := range pages[:page] {
+		start += strings.Count(prior, "\n\n")
+	}
+	var picks []telego.InlineKeyboardButton
+	for i := start; i < min(start+strings.Count(pages[page], "\n\n"), len(r.Keys)); i++ {
+		if r.Keys[i] != "" {
+			picks = append(picks, telego.InlineKeyboardButton{Text: fmt.Sprintf("%02d", i+1), CallbackData: "nasget " + r.Keys[i]})
+		}
+	}
+	if len(picks) > 0 {
+		if keys == nil {
+			keys = &telego.InlineKeyboardMarkup{}
+		}
+		keys.InlineKeyboard = append([][]telego.InlineKeyboardButton{picks}, keys.InlineKeyboard...)
+		text += "\n\n点选编号获取歌曲"
+	}
 	preview := &telego.LinkPreviewOptions{IsDisabled: true}
 	if editID != 0 {
 		_, err := b.EditMessageText(ctx, &telego.EditMessageTextParams{ChatID: id, MessageID: editID, Text: text, ParseMode: telego.ModeMarkdownV2, ReplyMarkup: keys, LinkPreviewOptions: preview})
